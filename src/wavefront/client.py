@@ -302,11 +302,9 @@ class Client:
         log.info("manifest: %d samples, downloading images…", total)
 
         out.mkdir(parents=True, exist_ok=True)
-        for child in out.iterdir():
-            if child.name == _COMPLETE_MARKER:
-                continue
-            shutil.rmtree(child) if child.is_dir() else child.unlink()
-
+        # Intentionally NOT wiping `out`: an interrupted fetch leaves good crops on
+        # disk, and `_fetch_item` skips anything already present — so re-running
+        # fetch() resumes the missing samples instead of re-pulling the whole set.
         labels_dir = out / "labels"
         labels_dir.mkdir(parents=True, exist_ok=True)
 
@@ -314,40 +312,79 @@ class Client:
         done = 0
         if progress is not None:
             progress(done, total)
+        gone = 0        # 404 — the crop was deleted since the export was frozen (permanent)
+        failed = 0      # transient — worth retrying on a later fetch()
         with ThreadPoolExecutor(max_workers=_MANIFEST_DOWNLOAD_WORKERS) as pool:
             futures = {pool.submit(self._fetch_item, item, out): item for item in items}
             for future in as_completed(futures):
-                future.result()  # re-raise any APIError from the worker
+                # A single unavailable sample must not sink a 12k-image download. A 404
+                # is permanent (skip it); anything else is transient (leave the dataset
+                # unmarked so the next fetch resumes it). Only a wholesale failure is fatal.
+                try:
+                    future.result()
+                except APIError as e:
+                    it = futures[future]
+                    rel = it.get("RelativePath") or it.get("SampleId") or "?"
+                    if e.status_code == 404:
+                        gone += 1
+                        log.warning("sample gone (404), skipping: %s", rel)
+                    else:
+                        failed += 1
+                        log.warning("sample failed (will retry next fetch): %s: %s", rel, e)
                 done += 1
                 if progress is not None:
                     progress(done, total)
 
+        if total and (gone + failed) == total:
+            raise APIError(f"all {total} manifest samples failed to download")
+
+        # Labels + class list are cheap and correct regardless of a few missing crops.
         (out / "classes.txt").write_text("".join(f"{c}\n" for c in classes))
         self._write_data_yaml(out / "data.yaml", out, classes)
-        marker.write_text(manifest.fingerprint)
+
+        if failed:
+            # Transient failures remain — DON'T stamp the completion marker, so the next
+            # fetch() re-runs and resumes only the missing samples (already-downloaded
+            # crops are skipped in `_fetch_item`).
+            log.warning("manifest fetch incomplete: %d transient failure(s), %d gone — "
+                        "re-run fetch() to resume the rest", failed, gone)
+        else:
+            marker.write_text(manifest.fingerprint)
+            if gone:
+                log.warning("manifest fetch complete; %d sample(s) were gone (deleted "
+                            "since the export was frozen)", gone)
         ds = Dataset.from_extracted(root=out, manifest=manifest, fmt=fmt)
         log.info("manifest: ready → %s [%d images, %d labels, classes=%s]",
                  out, ds.num_images, ds.num_labels, ds.classes)
         return ds
 
     def _fetch_item(self, item: dict, out: Path) -> None:
-        """Download one manifest item's image and write its YOLO label file."""
+        """Download one manifest item's image and write its YOLO label file.
+
+        Resumes: if the image is already on disk (non-empty), the download is
+        skipped so re-running a fetch only pulls what's missing. The label file is
+        (re)written from the item either way — it's derived, not downloaded.
+        """
         rel = item.get("RelativePath") or ""
-        url = item.get("Url")
-        if not rel or not url:
-            raise APIError(f"manifest item missing RelativePath/Url: {item.get('SampleId')!r}")
+        if not rel:
+            raise APIError(f"manifest item missing RelativePath: {item.get('SampleId')!r}")
 
         dest = out / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            resp = httpx.get(url, timeout=httpx.Timeout(None, connect=30.0),
-                             follow_redirects=True)
-        except httpx.HTTPError as e:
-            raise APIError(f"image download failed for {rel}: {e}") from e
-        if resp.status_code != 200:
-            raise APIError(f"image download failed for {rel} (HTTP {resp.status_code})",
-                           status_code=resp.status_code)
-        dest.write_bytes(resp.content)
+
+        if not (dest.exists() and dest.stat().st_size > 0):
+            url = item.get("Url")
+            if not url:
+                raise APIError(f"manifest item missing Url: {rel}")
+            try:
+                resp = httpx.get(url, timeout=httpx.Timeout(None, connect=30.0),
+                                 follow_redirects=True)
+            except httpx.HTTPError as e:
+                raise APIError(f"image download failed for {rel}: {e}") from e
+            if resp.status_code != 200:
+                raise APIError(f"image download failed for {rel} (HTTP {resp.status_code})",
+                               status_code=resp.status_code)
+            dest.write_bytes(resp.content)
 
         stem = Path(rel).stem
         lines = [

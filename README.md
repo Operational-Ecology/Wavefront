@@ -61,11 +61,31 @@ print(ds.num_images)    # 12053
 #   data.yaml, classes.txt
 ```
 
-Each individual is its own folder, so the class label is just the folder name —
-point a classification / metric-learning trainer at the per-individual folders
-(`ds.classes` is the label list). Finwave also writes YOLO sidecars (`labels/`,
-`classes.txt`, `data.yaml`) alongside them — one full-frame box per crop — so the
-same export doubles as a detection dataset if you'd rather consume it that way.
+Each individual is its own folder, so the class label is the folder name.
+Finwave also writes YOLO sidecars (`labels/`, `classes.txt`, `data.yaml`)
+alongside them — one full-frame box per crop — so the same export doubles as a
+detection dataset if you'd rather consume it that way.
+
+### A ready-to-train loader
+
+Rather than wire up the folders yourself, ask for the loader — `ds.torch()`
+returns the `torch.utils.data.Dataset` **for whatever the dataset is for**,
+inferred from the dataset:
+
+```python
+loader = torch.utils.data.DataLoader(
+    ds.torch(transform=my_transform), batch_size=32, shuffle=True)
+
+# identification dataset → yields (image, class_index)   the label is the individual
+# detector dataset       → yields (image, {"boxes", "labels"})   YOLO-normalized boxes
+```
+
+It skips the `labels/`/`data.yaml` sidecars (so you don't get a phantom class),
+and exposes `.classes` / `.class_to_idx`. Needs the `torch` extra:
+
+```bash
+pip install "finwave-wavefront[torch]"
+```
 
 ### Pre-flight without downloading
 
@@ -103,9 +123,12 @@ wavefront fetch    a7673931-9810-4c52-9654-1c9b1fafb63d --format yolo --dest ./d
 The client picks the path automatically from which field the handshake returns,
 so a caller never has to branch on dataset kind.
 
-Downloads are **cached by content fingerprint**, so re-fetching a frozen version
-is a no-op — cheap to call inside a training loop. The key needs the
-dataset-download scope.
+Downloads are **cached by content fingerprint**, so re-fetching a completed
+frozen version is a no-op — cheap to call inside a training loop. And an
+interrupted fetch **resumes**: samples already on disk are skipped, so you only
+ever pull what you don't already have. A sample that has been deleted upstream
+since the version froze is skipped with a warning rather than failing the whole
+fetch. The key needs the dataset-download scope.
 
 ## Authentication
 

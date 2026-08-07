@@ -12,6 +12,10 @@ from pathlib import Path
 from typing import Optional
 
 
+_IMG_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
+_SIDECAR_DIRS = {"images", "labels"}
+
+
 def _parse_dt(value: Optional[str]) -> Optional[datetime]:
     if not value:
         return None
@@ -89,9 +93,67 @@ class Dataset:
     def labels_dir(self) -> Path:
         return self.path / "labels"
 
+    @property
+    def task(self) -> str:
+        """What this dataset is *for*, inferred from its layout.
+
+        ``"detection"`` for detector datasets (extracted to the YOLO ``images/`` +
+        ``labels/`` layout); ``"classification"`` for identification exports (one
+        folder per individual, no ``images/`` dir). Drives :meth:`torch`.
+        """
+        return "detection" if self.images_dir.is_dir() else "classification"
+
+    @property
+    def class_to_idx(self) -> dict:
+        """Map each class label to its index (order follows :attr:`classes`)."""
+        return {name: i for i, name in enumerate(self.classes)}
+
+    def _classification_index(self):
+        """Return ``(class_to_idx, [(image_path, class_index)])`` for the per-individual
+        folders — skipping the ``labels/`` / ``images/`` sidecars and non-images."""
+        names = list(self.classes) or sorted(
+            d.name
+            for d in self.path.iterdir()
+            if d.is_dir() and d.name.lower() not in _SIDECAR_DIRS
+        )
+        class_to_idx = {name: i for i, name in enumerate(names)}
+        samples = []
+        for name in names:
+            d = self.path / name
+            if not d.is_dir():
+                continue
+            for p in sorted(d.iterdir()):
+                if p.suffix.lower() in _IMG_EXTS:
+                    samples.append((p, class_to_idx[name]))
+        return class_to_idx, samples
+
+    def _detection_index(self):
+        """Return ``[(image_path, label_path_or_None)]`` pairing each image with its
+        YOLO label file under ``labels/`` (``None`` when there is no label = negative)."""
+        img_root = self.images_dir if self.images_dir.is_dir() else self.path
+        samples = []
+        for p in sorted(img_root.rglob("*")):
+            if p.suffix.lower() not in _IMG_EXTS:
+                continue
+            lp = self.labels_dir / f"{p.stem}.txt"
+            samples.append((p, lp if lp.exists() else None))
+        return samples
+
+    def torch(self, transform=None):
+        """A ``torch.utils.data.Dataset`` for this dataset's :attr:`task`.
+
+        Classification datasets yield ``(image, class_index)``; detection datasets
+        yield ``(image, {"boxes", "labels"})``. Requires the ``torch`` extra:
+        ``pip install "finwave-wavefront[torch]"``. ``transform`` is applied to the
+        PIL image (pass e.g. a torchvision transform).
+        """
+        from .torchds import build_torch_dataset
+
+        return build_torch_dataset(self, transform)
+
     @classmethod
     def from_extracted(cls, *, root: Path, manifest: Manifest, fmt: str) -> "Dataset":
-        exts = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
+        exts = _IMG_EXTS
         imgs = [p for p in root.rglob("*") if p.suffix.lower() in exts]
         labels = [p for p in root.rglob("*.txt") if "label" in str(p.parent).lower()]
         classes: list[str] = []
