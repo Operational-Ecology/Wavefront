@@ -74,14 +74,17 @@ inferred from the dataset:
 
 ```python
 loader = torch.utils.data.DataLoader(
-    ds.torch(transform=my_transform), batch_size=32, shuffle=True)
+    ds.torch(image_size=384, transform=my_transform), batch_size=32, shuffle=True)
 
 # identification dataset → yields (image, class_index)   the label is the individual
 # detector dataset       → yields (image, {"boxes", "labels"})   YOLO-normalized boxes
 ```
 
 It skips the `labels/`/`data.yaml` sidecars (so you don't get a phantom class),
-and exposes `.classes` / `.class_to_idx`. Needs the `torch` extra:
+and exposes `.classes` / `.class_to_idx`. The optional `image_size=` is a
+convenience that resizes **at load time** — the fetched bytes on disk are never
+touched, so `fingerprint` stays faithful (resize your dataset on disk yourself if
+you want the decode-speed win). Needs the `torch` extra:
 
 ```bash
 pip install "finwave-wavefront[torch]"

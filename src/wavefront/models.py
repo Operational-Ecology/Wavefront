@@ -139,14 +139,28 @@ class Dataset:
             samples.append((p, lp if lp.exists() else None))
         return samples
 
-    def torch(self, transform=None):
+    def torch(self, transform=None, image_size=None):
         """A ``torch.utils.data.Dataset`` for this dataset's :attr:`task`.
 
         Classification datasets yield ``(image, class_index)``; detection datasets
         yield ``(image, {"boxes", "labels"})``. Requires the ``torch`` extra:
         ``pip install "finwave-wavefront[torch]"``. ``transform`` is applied to the
         PIL image (pass e.g. a torchvision transform).
+
+        ``image_size`` is a convenience that *prepends* a resize to the transform
+        pipeline (an ``int`` → a square ``(image_size, image_size)``; a ``(h, w)``
+        tuple → that size). It only resizes at load time — the fetched bytes on
+        disk are never modified, so ``fingerprint`` stays faithful. For
+        aspect-preserving or pad-to-square behaviour, pass your own ``transform``
+        instead.
         """
+        if image_size is not None:
+            from torchvision import transforms as T
+
+            size = (image_size, image_size) if isinstance(image_size, int) else image_size
+            resize = T.Resize(size)
+            transform = resize if transform is None else T.Compose([resize, transform])
+
         from .torchds import build_torch_dataset
 
         return build_torch_dataset(self, transform)

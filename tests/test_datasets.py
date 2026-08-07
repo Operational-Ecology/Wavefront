@@ -36,6 +36,19 @@ def _torch_available() -> bool:
         return False
 
 
+def _img_bytes():
+    """A real 16x16 JPEG when Pillow is available (the loader tests decode it),
+    else a JPEG magic-number stub (the index/resume tests never decode)."""
+    try:
+        import io
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 16), (123, 0, 0)).save(buf, "JPEG")
+        return buf.getvalue()
+    except ImportError:
+        return b"\xff\xd8\xff"
+
+
 # ── Dataset views (no network) ───────────────────────────────────────────────
 
 def _make_id_dataset(root) -> Dataset:
@@ -43,7 +56,7 @@ def _make_id_dataset(root) -> Dataset:
     for ind, files in {"J38": ["a.jpg", "b.jpg"], "SKU202": ["c.jpg"]}.items():
         (root / ind).mkdir(parents=True)
         for f in files:
-            (root / ind / f).write_bytes(b"\xff\xd8\xff")
+            (root / ind / f).write_bytes(_img_bytes())
     (root / "labels").mkdir()
     (root / "labels" / "a.txt").write_text("1 0.5 0.5 1.0 1.0\n")
     (root / "classes.txt").write_text("J38\nSKU202\n")
@@ -54,7 +67,7 @@ def _make_id_dataset(root) -> Dataset:
 def _make_detector_dataset(root) -> Dataset:
     (root / "images").mkdir(parents=True)
     (root / "labels").mkdir()
-    (root / "images" / "x.jpg").write_bytes(b"\xff\xd8\xff")
+    (root / "images" / "x.jpg").write_bytes(_img_bytes())
     (root / "labels" / "x.txt").write_text("0 0.5 0.5 0.2 0.2\n")
     (root / "classes.txt").write_text("fin\n")
     return Dataset.from_extracted(root=root, manifest=Manifest.from_response(_man()), fmt="yolo")
@@ -105,6 +118,26 @@ def test_torch_classification_dataset(tmp_path):
     img, label = tds[0]
     assert isinstance(label, int)
     assert img.__class__.__module__.split(".")[0] == "PIL"  # no transform → PIL image
+
+
+def _torchvision_available() -> bool:
+    try:
+        import torchvision  # noqa: F401
+        return _torch_available()
+    except ImportError:
+        return False
+
+
+@pytest.mark.skipif(not _torchvision_available(), reason="needs torch + torchvision")
+def test_torch_image_size_resizes_at_load(tmp_path):
+    ds = _make_id_dataset(tmp_path / "ds")
+    img, _ = ds.torch(image_size=64)[0]
+    assert img.size == (64, 64)  # resized at load
+    # the source crop on disk is unchanged (16x16) — resize was load-time only,
+    # so `fingerprint` stays faithful.
+    from PIL import Image
+    on_disk = next((tmp_path / "ds").rglob("*.jpg"))
+    assert Image.open(on_disk).size == (16, 16)
 
 
 # ── manifest resume / gone-sample (mocked network) ──────────────────────────
