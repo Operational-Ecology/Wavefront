@@ -2,19 +2,30 @@
 
 The official Python client for **[Finwave](https://finwave.io)** datasets.
 
-Finwave serves frozen, versioned wildlife photo-identification and detector
-datasets behind a small handshake API. `wavefront` turns that into one call.
+Finwave serves frozen, versioned wildlife datasets behind a small handshake API.
+`wavefront` turns that into one call — whichever kind of dataset it is, and
+however Finwave chooses to deliver the bytes.
 
 ```bash
 pip install finwave-wavefront
 ```
 
-## Quick start
+## Two kinds of dataset, one call
+
+Finwave publishes two kinds of dataset, and `wavefront.fetch(...)` returns both
+the same way — a path-like `Dataset` you can hand straight to a trainer. You do
+not need to know, or care, which delivery mechanism the server used.
+
+| Kind | What a "class" is | On disk after fetch | Trains |
+|---|---|---|---|
+| **Detector dataset** | the object to find (`fin`, `fluke`, `eyepatch`) | `data.yaml` + `images/` + `labels/` (standard YOLO) | an object detector |
+| **Identification dataset** | an individual animal (`SKU202`, `J38`) | one folder **per individual**, image-folder style | an ID / re-ID model |
+
+### Detector dataset
 
 ```python
 import wavefront
 
-# the API key is read from $FW_API_TOKEN (or passed as api_key=...)
 ds = wavefront.fetch("a7673931-9810-4c52-9654-1c9b1fafb63d", format="yolo")
 
 print(ds.path)          # extracted, ready to train on
@@ -23,12 +34,38 @@ print(ds.num_images)    # 497
 print(ds.fingerprint)   # content hash — record it next to any model you train
 ```
 
-`ds` is path-like, so it drops straight into a trainer:
+`ds` is path-like, so it drops straight into a detector trainer:
 
 ```python
 from ultralytics import YOLO
 YOLO("yolo11n.pt").train(data=f"{ds.path}/data.yaml")
 ```
+
+### Identification dataset
+
+A population's training-data export (the catalogued crops of its identified
+individuals) fetches with the *same* call. Instead of a flat `images/`, the
+crops land in one folder per individual — ready for an `ImageFolder`-style
+classifier or a metric-learning / re-ID trainer:
+
+```python
+ds = wavefront.fetch("66f7ad13-f06b-46cb-b7ec-d2a7ac671999", format="yolo")
+
+print(ds.classes)       # ['J16', 'J38', 'SKU202', ...] — the individuals
+print(ds.num_images)    # 12053
+
+# ds.path/
+#   J16/<crop>.jpg
+#   J38/<crop>.jpg
+#   SKU202/<crop>.jpg
+#   data.yaml, classes.txt
+```
+
+Each individual is its own folder, so the class label is just the folder name —
+point a classification / metric-learning trainer at the per-individual folders
+(`ds.classes` is the label list). Finwave also writes YOLO sidecars (`labels/`,
+`classes.txt`, `data.yaml`) alongside them — one full-frame box per crop — so the
+same export doubles as a detection dataset if you'd rather consume it that way.
 
 ### Pre-flight without downloading
 
@@ -56,11 +93,19 @@ wavefront fetch    a7673931-9810-4c52-9654-1c9b1fafb63d --format yolo --dest ./d
 ## How it works
 
 1. `GET /manifest` — cheap metadata + which export formats are ready.
-2. `GET ?format=…` — a **handshake** that mints a short-lived signed download URL.
-3. Download that URL → a zip → extract → a `Dataset`.
+2. `GET ?format=…` — a **handshake** that returns one of two shapes:
+   - a signed **`downloadUrl`** → download a zip → extract (detector datasets), or
+   - an inline **`manifestJson`** enumerating each sample's signed URL → download
+     each into place (identification exports — no zip, no byte duplication).
+3. Either way you get a `Dataset` with the same accessors: `ds.path`,
+   `ds.classes`, `ds.num_images`, `ds.fingerprint`.
 
-Downloads are **cached by content fingerprint**, so re-fetching a frozen
-version is a no-op. The key needs the dataset-download scope.
+The client picks the path automatically from which field the handshake returns,
+so a caller never has to branch on dataset kind.
+
+Downloads are **cached by content fingerprint**, so re-fetching a frozen version
+is a no-op — cheap to call inside a training loop. The key needs the
+dataset-download scope.
 
 ## Authentication
 
