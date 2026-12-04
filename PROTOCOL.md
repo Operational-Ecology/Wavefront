@@ -4,7 +4,7 @@ Decision log for the finwave dataset client. Governance: [`../CLAUDE.md`](../CLA
 
 ## Mission
 
-### One-line — the official, public Python client for fetching finwave datasets
+### One-line — a public Python client for fetching finwave datasets
 Status: Committed — 2026-06-21
 finwave already exposes a dataset handshake API (`/api/datasets-api/{id}`); every
 consumer was re-implementing the manifest → handshake → SAS-download → unzip

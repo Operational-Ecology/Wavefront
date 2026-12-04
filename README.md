@@ -1,6 +1,6 @@
 # wavefront
 
-The official Python client for **[Finwave](https://finwave.io)** datasets.
+A Python client for **[Finwave](https://finwave.io)** datasets.
 
 Finwave serves frozen, versioned wildlife datasets behind a small handshake API.
 `wavefront` turns that into one call — whichever kind of dataset it is, and
